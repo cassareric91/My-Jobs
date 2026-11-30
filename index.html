@@ -1365,18 +1365,21 @@ function renderAll() {
 }
 function renderPages() {
   var row = $("pagerow"); if (!row) return;
-  $("mark").textContent = (PAGE.prefix || initials(PAGE.name)).slice(0, 3);
+  $("mark").textContent = M.on ? "Σ" : (PAGE.prefix || initials(PAGE.name)).slice(0, 3);
   $("mark").title = "Page: " + PAGE.name + " (click to switch)";
   $("mark").setAttribute("aria-label", "Page " + PAGE.name + ". Switch page");
   row.innerHTML = '<button class="gear" type="button" data-a="page-settings" title="' + esc(PAGE.name) + '">Account Details</button><span class="today">' + esc($("today").textContent || "") + "</span>";
   var menu = $("pagemenu"), open = !!S.pageMenu;
   $("mark").setAttribute("aria-expanded", String(open)); menu.hidden = !open;
-  if (open) menu.innerHTML = '<div class="ml">Pages</div>' + PAGES.map(function (p) { return '<button type="button" role="menuitemradio" data-a="page-pick" data-id="' + esc(p.id) + '" aria-checked="' + (p.id === PAGE.id) + '"><span class="pfx">' + esc((p.prefix || initials(p.name)).slice(0, 3)) + "</span><span>" + esc(p.name) + "</span></button>"; }).join("") +
+  if (open) menu.innerHTML = '<div class="ml">Pages</div>' + PAGES.map(function (p) { return '<button type="button" role="menuitemradio" data-a="page-pick" data-id="' + esc(p.id) + '" aria-checked="' + (!M.on && p.id === PAGE.id) + '"><span class="pfx">' + esc((p.prefix || initials(p.name)).slice(0, 3)) + "</span><span>" + esc(p.name) + "</span></button>"; }).join("") +
+    '<div class="sep"></div><button type="button" role="menuitemradio" data-a="master" aria-checked="' + M.on + '"><span class="pfx">Σ</span><span>Tax summary (all pages)</span></button>' +
     '<div class="sep"></div><button type="button" data-a="page-new"><span class="pfx">+</span><span>New page…</span></button>';
-  document.title = "My Jobs · " + PAGE.name;
+  document.title = M.on ? "My Jobs · Tax summary" : "My Jobs · " + PAGE.name;
+  if (M.on) row.innerHTML = '<span class="gear" style="text-decoration:none">Tax summary · all pages</span><span class="today">' + esc($("today").textContent || "") + "</span>";
 }
 function renderRail() {
   var d = D();
+  if (M.on) { $("rail").innerHTML = '<button class="nav" role="tab" type="button" aria-selected="true"><span>Tax summary</span><span class="k">' + taxYear() + '</span></button>'; try { document.documentElement.style.setProperty("--toph", $("top").offsetHeight + "px"); } catch (e) {} return; }
   var items = [
     ["jobs", "Jobs", d.open + " open", false],
     ["time", "Time", hr(d.unH) + " h", false],
@@ -1390,13 +1393,14 @@ function renderRail() {
   try { document.documentElement.style.setProperty("--toph", $("top").offsetHeight + "px"); } catch (e) {}
 }
 function renderView() {
-  var m = $("main"), f = { jobs: viewJobs, time: viewTime, invoices: viewInvoices, notes: viewNotes, minutes: viewMinutes }[S.view];
+  var m = $("main"), f = M.on ? viewTax : { jobs: viewJobs, time: viewTime, invoices: viewInvoices, notes: viewNotes, minutes: viewMinutes }[S.view];
   m.innerHTML = f();
   if (S.view === "minutes") initRich(m);
-  if (S.view === "invoices" && !offline() && !S.invFolders && !S.invFoldersBusy && !S.invFoldersErr && (S.db || S.local)) loadInvFolders();
+  if (!M.on && S.view === "invoices" && !offline() && !S.invFolders && !S.invFoldersBusy && !S.invFoldersErr && (S.db || S.local)) loadInvFolders();
 }
 function go(v, extra) {
   if (VIEWS.indexOf(v) < 0) v = "jobs";
+  if (M.on) leaveMaster(true);
   S.view = v; if (extra) Object.keys(extra).forEach(function (k) { S[k] = extra[k]; });
   try { if (location.hash.replace("#", "") !== v) history.replaceState(null, "", "#" + v); } catch (e) { try { location.hash = v; } catch (e2) {} }
   S.openJob = null; renderAll(); window.scrollTo(0, 0);
@@ -2304,6 +2308,107 @@ async function makeInvoice() {
   loadInvFolders(true);
 }
 
+/* ================= Tax summary (master page across all pages) =================
+   Malta part-time self-employment (MTCA, current for 2022 onwards): net profit up to €12,000 a year may be taxed at a final 10%
+   (form TA22, due 30 April of the following year). Profit above €12,000 is declared in the tax return and taxed at the person's
+   normal rates, so the page asks for the top rate that applies. Class 2 social security is entered by hand. */
+var TAX = { cap: 12000, flat: 0.10 };
+var M = { on: false, inv: {}, tax: null, taxYear: null, unsub: [], taxUnsub: null, ready: false };
+function taxYear() { return M.taxYear || new Date().getFullYear(); }
+function paidList() {
+  var y = String(taxYear()), out = [];
+  PAGES.forEach(function (p) {
+    ((M.inv[p.id] || {}).invoices || []).forEach(function (i) {
+      if (!i.paid) return; var when = i.paidOn || i.sent || ""; if (when.slice(0, 4) !== y) return;
+      out.push({ page: p, no: i.no, sent: i.sent, paidOn: i.paidOn || "", amount: +i.amount || 0 });
+    });
+  });
+  return out.sort(function (a, b) { return (a.paidOn || a.sent) < (b.paidOn || b.sent) ? -1 : 1; });
+}
+function taxDoc() { var t = M.tax || {}; return { received: t.received == null || t.received === "" ? null : +t.received, expenses: Array.isArray(t.expenses) ? t.expenses : [], rate: t.rate == null ? 25 : +t.rate, ssc: +t.ssc || 0, flat: t.flat !== false }; }
+function saveTax(patch) {
+  var next = Object.assign(taxDoc(), patch); M.tax = next; bump(); schedule();
+  if (!S.db) { toast("The tax summary can't be saved in this view.", "err"); return Promise.resolve(); }
+  return S.db.doc("tax/" + taxYear()).set(next).catch(fail());
+}
+function taxCalc() {
+  var t = taxDoc(), list = paidList(), inv = 0; list.forEach(function (x) { inv += x.amount; });
+  var exp = 0; t.expenses.forEach(function (e) { exp += +e.amount || 0; });
+  var gross = t.received == null ? inv : t.received, net = Math.max(0, gross - exp);
+  var inFlat = t.flat ? Math.min(net, TAX.cap) : 0, over = net - inFlat;
+  var flatTax = inFlat * TAX.flat, overTax = over * (t.rate / 100), tax = flatTax + overTax;
+  return { t: t, list: list, inv: r2(inv), exp: r2(exp), gross: r2(gross), net: r2(net), inFlat: r2(inFlat), over: r2(over), flatTax: r2(flatTax), overTax: r2(overTax), tax: r2(tax), total: r2(tax + t.ssc) };
+}
+function subscribeTax() {
+  if (M.taxUnsub) { try { M.taxUnsub(); } catch (e) {} M.taxUnsub = null; }
+  M.tax = null; if (!S.db) return; var y = taxYear();
+  M.taxUnsub = S.db.doc("tax/" + y).onSnapshot(function (snap) { if (taxYear() !== y) return; M.tax = snap.exists ? snap.data() : null; bump(); schedule(); }, function () {});
+}
+function enterMaster() {
+  leaveMaster(true); M.on = true; M.ready = false; M.taxYear = M.taxYear || new Date().getFullYear();
+  if (S.db) PAGES.forEach(function (p) {
+    var path = p.id === "kf" ? "timesheet/main" : "pages/" + p.id + "/timesheet/main";
+    M.unsub.push(S.db.doc(path).onSnapshot(function (snap) { M.inv[p.id] = snap.exists ? snap.data() : {}; M.ready = true; bump(); schedule(); }, function () { M.ready = true; schedule(); }));
+  });
+  subscribeTax(); S.openJob = null; S.modal = null; bump(); renderAll(); window.scrollTo(0, 0);
+}
+function leaveMaster(quiet) {
+  M.unsub.forEach(function (u) { try { u(); } catch (e) {} }); M.unsub = [];
+  if (M.taxUnsub) { try { M.taxUnsub(); } catch (e) {} M.taxUnsub = null; }
+  M.on = false; if (!quiet) { bump(); renderAll(); }
+}
+function viewTax() {
+  var c = taxCalc(), t = c.t, y = taxYear(), now = new Date().getFullYear(), years = {};
+  for (var k = now - 3; k <= now; k++) years[k] = 1;
+  PAGES.forEach(function (p) { ((M.inv[p.id] || {}).invoices || []).forEach(function (i) { var w = (i.paidOn || i.sent || "").slice(0, 4); if (/^\d{4}$/.test(w)) years[+w] = 1; }); });
+  var h = '<div class="view"><div class="vhead"><h2>Tax summary ' + y + '</h2><div class="vtools"><label class="check">Year <select class="field" data-c="tax-year">' +
+    Object.keys(years).sort().reverse().map(function (x) { return '<option value="' + x + '"' + (+x === y ? " selected" : "") + ">" + x + "</option>"; }).join("") + "</select></label></div></div>";
+  h += '<div class="muted">All pages together. Paid invoices count in the year they were marked paid (or were sent, for invoices ticked paid before this page existed).</div>';
+  h += '<div class="tblock"><div><div class="l">Received</div><div class="n">' + money(c.gross) + '</div><div class="s">' + (t.received == null ? c.list.length + " paid invoices" : "entered by you") + '</div></div>' +
+    '<div><div class="l">Expenses</div><div class="n">' + money(c.exp) + '</div><div class="s">' + t.expenses.length + (t.expenses.length === 1 ? " item" : " items") + "</div></div>" +
+    '<div><div class="l">Net profit</div><div class="n">' + money(c.net) + '</div><div class="s">received less expenses</div></div>' +
+    '<div class="bad"><div class="l">Tax due</div><div class="n">' + money(c.tax) + '</div><div class="s">by 30 April ' + (y + 1) + "</div></div></div>";
+  /* paid invoices */
+  h += '<section class="panel"><div class="ph"><h3>Paid invoices</h3></div>';
+  if (!M.ready && S.db) h += '<div class="muted">Loading invoices…</div>';
+  else if (!c.list.length) h += '<div class="muted">No invoices marked paid in ' + y + ". Tick Paid on the Invoices tab of each page.</div>";
+  else { var pgs = {}; c.list.forEach(function (x) { pgs[x.page.id] = 1; }); var np = Object.keys(pgs).length;
+    h += '<div class="lines">' + '<div class="ln tot"><span>Total of all paid invoices</span><span></span><span></span><span>' + money(c.inv) + '</span></div></div>' +
+      '<div class="muted">' + c.list.length + " paid invoice" + (c.list.length === 1 ? "" : "s") + (np > 1 ? " across " + np + " pages" : "") + " in " + y + ".</div>"; }
+  h += "</section>";
+  /* amount received */
+  h += '<form class="panel grid-form" data-form="taxrec" data-submit="tax-received" autocomplete="off"><div class="ph w4"><h3>Total amount paid to you</h3></div>' +
+    '<div class="w4 muted">Starts from the paid invoices. Enter the actual total if it differs (for example, payments not invoiced here).</div>' +
+    inp("taxrec", "received", "Amount received (€)", "number", t.received == null ? c.inv.toFixed(2) : String(t.received), "w2", ' step="0.01" min="0" inputmode="decimal"') +
+    '<div class="row">' + (t.received != null ? '<button class="btn quiet" type="button" data-a="tax-rec-reset">Use the invoices total (' + money(c.inv) + ")</button>" : "") + '<button class="btn primary" type="submit">Save amount</button></div></form>';
+  /* expenses */
+  h += '<section class="panel"><div class="ph"><h3>Expenses</h3><span class="muted">' + money(c.exp) + "</span></div>" +
+    '<div class="muted">Only costs incurred wholly to earn this income count (for example software, printing, equipment, travel to site). Keep the receipts.</div>';
+  if (t.expenses.length) h += '<div class="twrap"><table class="t" style="min-width:480px"><thead><tr><th>Date</th><th>Expense</th><th class="num">Amount</th><th></th></tr></thead><tbody>' +
+    t.expenses.slice().sort(function (a, b) { return (a.d || "") < (b.d || "") ? -1 : 1; }).map(function (e) {
+      return '<tr><td class="m">' + esc(fd(e.d)) + "</td><td>" + esc(e.desc) + '</td><td class="num">' + money(+e.amount || 0) + '</td><td class="act"><button class="btn danger sm' + (S.arm === "taxexp-" + e.id ? " armed" : "") + '" type="button" data-a="tax-exp-del" data-id="' + esc(e.id) + '">' + (S.arm === "taxexp-" + e.id ? "Tap again" : "Delete") + "</button></td></tr>";
+    }).join("") + "</tbody></table></div>";
+  h += '<form class="grid-form" data-form="taxexp" data-submit="tax-exp-add" autocomplete="off">' +
+    inp("taxexp", "d", "Date", "date", todayIso()) + inp("taxexp", "desc", "Expense", "text", "", "w2", ' placeholder="e.g. AutoCAD licence"') +
+    inp("taxexp", "amount", "Amount (€)", "number", "", "", ' step="0.01" min="0" inputmode="decimal"') +
+    '<div class="row"><button class="btn primary" type="submit">Add expense</button></div></form></section>';
+  /* calculation */
+  var L = function (a, b, cls) { return '<div class="ln' + (cls ? " " + cls : "") + '"><span>' + a + "</span><span></span><span></span><span>" + b + "</span></div>"; };
+  h += '<section class="panel accent"><div class="ph"><h3>Tax due for ' + y + "</h3></div>" +
+    '<div class="vtools"><label class="check"><input type="checkbox" data-c="tax-flat"' + (t.flat ? " checked" : "") + "> Use the 10% part-time self-employment rate</label>" +
+    '<label class="check">Rate on profit above €12,000 <select class="field" data-c="tax-rate">' + [0, 15, 25, 35].map(function (r) { return '<option value="' + r + '"' + (r === t.rate ? " selected" : "") + ">" + r + "%</option>"; }).join("") + "</select></label></div>" +
+    '<div class="lines">' + L("Amount received", money(c.gross)) + L("Less expenses", "− " + money(c.exp)) + L("<b>Net profit</b>", "<b>" + money(c.net) + "</b>") +
+    (t.flat ? L("10% on " + money(c.inFlat) + " (first €12,000, final tax)", money(c.flatTax)) : "") +
+    (c.over > 0 || !t.flat ? L(t.rate + "% on " + money(c.over) + (t.flat ? " (above €12,000, declared in your tax return)" : " (all at your tax rate)"), money(c.overTax)) : "") +
+    L("Income tax due", money(c.tax), "tot") + "</div>" +
+    '<form class="grid-form" data-form="taxssc" data-submit="tax-ssc" autocomplete="off">' + inp("taxssc", "ssc", "Class 2 social security (€, optional)", "number", t.ssc ? String(t.ssc) : "", "w2", ' step="0.01" min="0" inputmode="decimal"') +
+    '<div class="row"><span class="hint">Tax + social security: ' + money(c.total) + '</span><button class="btn ghost" type="submit">Save</button></div></form>' +
+    '<div class="muted">Pay the 10% with form <b>TA22</b> on the MTCA portal by <b>30 April ' + (y + 1) + "</b>; that income then stays out of your tax return. " +
+    "The 10% applies if you also work full-time (or are a pensioner or full-time student), the part-time work is registered with Jobsplus, you keep proper books, employ at most two part-timers, and the work is not for your full-time employer. " +
+    "Profit above €12,000 is added to your other income in the tax return, so pick the top rate you pay there. Social security isn't worked out here: enter what the Social Security department bills you. This is an estimate, not tax advice.</div></section>";
+  return h + "</div>";
+}
+
 /* ================= actions (one delegated handler for the whole page) ================= */
 var armTimer = null;
 function arm(key) { if (S.arm === key) { S.arm = null; clearTimeout(armTimer); return true; } S.arm = key; clearTimeout(armTimer); armTimer = setTimeout(function () { S.arm = null; schedule(); }, 3500); schedule(); return false; }
@@ -2318,7 +2423,10 @@ var A = {
   "open-job": function (t) { S.openJob = t.dataset.id; S.jobEdit = false; schedule(); },
   "close-drawer": function () { if (S.modal) { clearDraft(S.modal === "page-new" ? "pgnew" : "pgedit-" + PAGE.id); S.modal = null; } S.openJob = null; S.jobEdit = false; schedule(); },
   "page-menu": function () { S.pageMenu = !S.pageMenu; renderPages(); if (S.pageMenu) setTimeout(function () { var b = document.querySelector('#pagemenu [aria-checked="true"]'); if (b) b.focus(); }, 0); },
-  "page-pick": function (t) { S.pageMenu = false; if (t.dataset.id !== PAGE.id) switchPage(t.dataset.id); else renderPages(); $("mark").focus(); },
+  "page-pick": function (t) { S.pageMenu = false; var was = M.on; if (was) leaveMaster(true); if (t.dataset.id !== PAGE.id) switchPage(t.dataset.id); else { bump(); renderAll(); } $("mark").focus(); },
+  master: function () { S.pageMenu = false; enterMaster(); },
+  "tax-rec-reset": function () { clearDraft("taxrec"); saveTax({ received: null }); },
+  "tax-exp-del": function (t) { if (!arm("taxexp-" + t.dataset.id)) return; saveTax({ expenses: taxDoc().expenses.filter(function (e) { return e.id !== t.dataset.id; }) }); },
   "page-new": function () { S.pageMenu = false; renderPages(); if (S.local && !S.db) { toast("Pages can't be saved in this view.", "err"); return; } S.modal = "page-new"; S.openJob = null; schedule(); },
   "page-del": function () {
     if (!S.db || PAGES.length <= 1) return;
@@ -2416,6 +2524,13 @@ var A = {
   "mn-del": function (t) { var id = t.dataset.id; if (!arm("delmn-" + id)) return; S.minutes = S.minutes.filter(function (m) { return m.id !== id; }); bump(); schedule(); if (S.db) S.db.collection(PP("minutes")).doc(id).delete().catch(fail("The minutes could not be deleted.")); }
 };
 var SUBMIT = {
+  "tax-received": function (f) { var v = parseFloat(formVals(f).received); if (!(v >= 0)) { toast("Enter the amount received.", "err"); return; } clearDraft("taxrec"); saveTax({ received: r2(v) }).then(function () { toast("Amount saved.", "ok", 2500); }); },
+  "tax-exp-add": function (f) {
+    var v = formVals(f), amt = parseFloat(v.amount), desc = (v.desc || "").trim();
+    if (!desc || !(amt > 0)) { toast("Give the expense a name and an amount.", "err"); return; }
+    clearDraft("taxexp"); saveTax({ expenses: taxDoc().expenses.concat([{ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), d: v.d || todayIso(), desc: desc, amount: r2(amt) }]) });
+  },
+  "tax-ssc": function (f) { var v = parseFloat(formVals(f).ssc); clearDraft("taxssc"); saveTax({ ssc: v > 0 ? r2(v) : 0 }); },
   "page-save": function (f) {
     var v = formVals(f), name = (v.name || "").trim(); if (!name) { toast("Give the page a name.", "err"); return; }
     var isNew = S.modal === "page-new";
@@ -2525,8 +2640,11 @@ var CHANGE = {
   "t-unb": function (t) { S.tUnb = t.checked; schedule(); },
   paid: function (t) {
     var k = t.dataset.k, want = t.checked;
-    saveMain(Object.assign({}, S.T0, { invoices: (S.T0.invoices || []).map(function (x) { return (x.sent + "|" + x.fromRef) === k ? Object.assign({}, x, { paid: want }) : x; }) }));
+    saveMain(Object.assign({}, S.T0, { invoices: (S.T0.invoices || []).map(function (x) { if ((x.sent + "|" + x.fromRef) !== k) return x; var y = Object.assign({}, x, { paid: want }); if (want) y.paidOn = todayIso(); else delete y.paidOn; return y; }) }));
   },
+  "tax-year": function (t) { M.taxYear = +t.value; ["taxrec", "taxexp", "taxssc"].forEach(clearDraft); subscribeTax(); bump(); schedule(); },
+  "tax-flat": function (t) { saveTax({ flat: t.checked }); },
+  "tax-rate": function (t) { saveTax({ rate: +t.value }); },
   "n-done": function (t) { S.nDone = t.checked; schedule(); },
   "n-unans": function (t) { S.nUnans = t.checked; schedule(); },
   "n-att": function (t) { S.nAttach[t.dataset.k] = t.value; },
@@ -2619,6 +2737,7 @@ var loadTimer = 0;
 }, function () { clearTimeout(loadTimer); S.local = true; S.ready.jobs = S.ready.time = true; renderAll(); });
 
 function switchPage(id) {
+  if (M.on) leaveMaster(true);
   var p = PAGES.filter(function (x) { return x.id === id; })[0] || PAGES[0] || KF_PAGE;
   unsubs.forEach(function (u) { try { u(); } catch (e) {} }); unsubs = [];
   PAGE = pageFill(p);
