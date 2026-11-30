@@ -284,6 +284,8 @@ table.t td.act { white-space: nowrap; text-align: right; }
 .invgo input { width: 72px; }
 .invgo .note { margin-right: auto; font-size: 12px; color: var(--ink-2); }
 @media (max-width: 560px) { .lines .ln { grid-template-columns: minmax(0, 1fr) 56px 92px 78px; gap: 8px; font-size: 13px; } }
+.lines.ptot .ln, .lines.ptot .ln.hd { grid-template-columns: minmax(0, 1fr) 64px 112px; gap: 10px; }
+.ihead .st .check { color: var(--ink); font-weight: 600; }
 .ihist { display: flex; flex-direction: column; background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; }
 .irow { border-top: 1px solid var(--line); }
 .irow:first-child { border-top: 0; }
@@ -297,7 +299,18 @@ table.t td.act { white-space: nowrap; text-align: right; }
 .chev { width: 7px; height: 7px; border-right: 2px solid var(--ink-3); border-bottom: 2px solid var(--ink-3); transform: rotate(-45deg); transition: transform .15s; }
 .open > .ihead .chev { transform: rotate(45deg); }
 .idet { padding: 2px 14px 14px 44px; }
-@media (max-width: 640px) { .ihead { grid-template-columns: 18px auto minmax(0, 1fr) auto; } .ihead .per, .ihead .h { grid-column: 2 / -1; text-align: left; } .ihead .st { grid-column: 2 / -1; justify-content: flex-start; } .idet { padding-left: 14px; } }
+@media (max-width: 640px) {
+  .ihead { grid-template-columns: 14px minmax(0, 1fr) auto; gap: 4px 10px; padding: 12px 14px; }
+  .ihead .chev { grid-row: 1; grid-column: 1; }
+  .ihead .no { grid-row: 1; grid-column: 2; }
+  .ihead .m { grid-row: 1; grid-column: 3; }
+  .ihead .per { grid-row: 2; grid-column: 2 / -1; text-align: left; font-size: 12.5px; }
+  .ihead .h { grid-row: 3; grid-column: 2; text-align: left; font-size: 13px; color: var(--ink-2); }
+  .ihead .st { grid-row: 3; grid-column: 3; justify-content: flex-end; }
+  .idet { padding: 2px 10px 12px; }
+  .idet .lines .ln { grid-template-columns: minmax(0, 1fr) 44px 70px 70px; gap: 6px; font-size: 12.5px; }
+  .idet .lines .ln.hd { font-size: 10px; }
+}
 
 /* notes */
 .ncard { background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r); }
@@ -1894,9 +1907,10 @@ function viewInvoices() {
       var key = i.sent + "|" + i.fromRef, open = !!S.invOpen[key];
       var per = list.length ? fd(list[0].d) + (list[list.length - 1].d !== list[0].d ? " – " + fd(list[list.length - 1].d) : "") : "";
       var r = '<div class="irow' + (open ? " open" : "") + '"><div class="ihead" data-a="inv-toggle" data-k="' + esc(key) + '" role="button" tabindex="0" aria-expanded="' + open + '"><span class="chev"></span><span class="no">' + (i.no ? "#" + esc(i.no) : fd(i.sent).replace(/ \d{4}$/, "")) + '</span><span class="per">Sent ' + fd(i.sent) + (per ? " · work " + per : "") + '</span><span class="h">' + hr(hh) + ' h</span><span class="m">' + money(i.amount) + "</span>" +
-        '<span class="st"><label class="check"><input type="checkbox" data-c="paid" data-k="' + esc(key) + '"' + (i.paid ? " checked" : "") + '> Paid</label><span class="pill ' + (i.paid ? "paid" : "due") + '">' + (i.paid ? "Paid" : "Pending") + "</span></span></div>";
+        '<span class="st"><label class="check"><input type="checkbox" data-c="paid" data-k="' + esc(key) + '"' + (i.paid ? " checked" : "") + '> Paid</label><button class="btn danger sm' + (S.arm === "delinv-" + key ? " armed" : "") + '" type="button" data-a="inv-del" data-k="' + esc(key) + '" title="Delete this invoice">' + (S.arm === "delinv-" + key ? "Tap again" : "Delete") + "</button></span></div>";
       if (open) r += '<div class="idet"><div class="lines"><div class="ln hd"><span>Job</span><span>Hours</span><span>Rate</span><span>Cost</span></div>' + ord.sort().map(function (jn) { return '<div class="ln"><span class="jn"><b>' + esc(jn) + "</b> <span>" + esc(clientOf(jn)) + "</span></span><span>" + hr(by[jn]) + "</span><span>" + money(jobRate(jn, i)) + "/h</span><span>" + money(by[jn] * jobRate(jn, i)) + "</span></div>"; }).join("") +
-        '<div class="ln tot"><span>Total</span><span>' + hr(hh) + "</span><span></span><span>" + money(i.amount) + "</span></div></div></div>";
+        '<div class="ln tot"><span>Total</span><span>' + hr(hh) + "</span><span></span><span>" + money(i.amount) + "</span></div></div>" +
+        '<div class="frow"><span class="msg">' + (SA && !offline() ? "Saves Invoice #" + esc(i.no || "") + " into its INVOICES folder in Dropbox." : "Downloads this invoice's PDF again.") + '</span><button class="btn ghost sm" type="button" data-a="inv-pdf" data-k="' + esc(key) + '">' + (SA && !offline() ? "Save PDF to Dropbox" : "Download PDF") + "</button></div></div>";
       return r + "</div>";
     }).join("") + "</div>";
   }
@@ -2270,6 +2284,25 @@ function buildInvoicePdf(d, no, dateStr) {
   });
   return doc.output("arraybuffer");
 }
+/* Rebuild the PDF of an invoice already recorded, from its time entries and the rates it was issued at. */
+async function invoicePdfAgain(key) {
+  var d = D(), i = d.invs.filter(function (x) { return (x.sent + "|" + x.fromRef) === key; })[0]; if (!i) return;
+  var by = {}; d.entries.forEach(function (e) { if (e.r >= i.fromRef && e.r <= i.toRef) by[e.j] = (by[e.j] || 0) + e.h; });
+  var lines = Object.keys(by).sort().map(function (j) { return { job: j, hours: r2(by[j]), rate: jobRate(j, i) }; });
+  var no = i.no || "", sentD = parse(i.sent), ds = invDateStr(sentD), data, fname = (no ? "Invoice #" + no : "Invoice") + " (" + ds + ").pdf";
+  try { data = buildInvoicePdf({ lines: lines, amount: +i.amount || 0, rate: (S.T0 && S.T0.rate) || 0, fromRef: i.fromRef, toRef: i.toRef }, no, ds); } catch (e) { toast("The PDF could not be built.", "err"); return; }
+  if (SA && !offline() && window.__dbxPdf && no) {
+    var folder = pad2(+no) + " - " + safeName(PAGE.billName || PAGE.name) + " - Drafting - " + ds;
+    var have = S.invFolders && S.invFolders.byNo[+no]; if (have) folder = have;
+    try { var mcp = await mcpH(); if (mcp && !have) { try { await dbx(mcp, "create_folder", { path: INV_DIR + "/" + folder }); } catch (e1) { if (!exists(e1)) throw e1; } }
+      await window.__dbxPdf(INV_DIR + "/" + folder + "/" + fname, data); toast(fname + " saved in Dropbox / INVOICES / " + folder + ".", "ok", 9000); }
+    catch (e) { toast(exists(e) || /ALREADY_EXISTS/.test(String(e && (e.code || e.message))) ? "That PDF is already in Dropbox / INVOICES / " + folder + "." : "The PDF could not be saved to Dropbox.", exists(e) ? "ok" : "err", 9000); }
+    return;
+  }
+  var dl = window.claude && window.claude.use ? await window.claude.use("downloads") : null;
+  if (!dl) { toast("Saving files isn't available in this view.", "err"); return; }
+  try { await dl.save({ filename: fname, data: data }); toast(fname + " downloaded." + (SA ? "" : " Save it into its folder in Dropbox / INVOICES."), "ok", 9000); } catch (e) { toast("The PDF was not saved.", "err"); }
+}
 async function makeInvoice() {
   var d = D(), due = d.due;
   if (!due.lines.length || due.amount <= 0) return;
@@ -2290,7 +2323,7 @@ async function makeInvoice() {
     if (SA && madeFolder && window.__dbxPdf) {
       await window.__dbxPdf(INV_DIR + "/" + folder + "/Invoice #" + no + " (" + ds + ").pdf", data); uploaded = true;
     } else {
-      if (madeFolder) toast("Folder ready: Dropbox / part time / INVOICES / " + folder + ". Save the PDF into it.", "ok", 15000);
+      if (madeFolder) toast("Folder ready: Dropbox / part time / INVOICES / " + folder + ". The PDF is downloading – save it into that folder. You can download it again from the invoice in History.", "ok", 20000);
       await dl.save({ filename: "Invoice #" + no + " (" + ds + ").pdf", data: data });
     }
   } catch (e) { toast("The PDF was not saved, so the invoice was not recorded." + (madeFolder ? " The empty Dropbox folder is still there." : ""), "err"); if (btn) btn.disabled = false; return; }
@@ -2325,7 +2358,7 @@ function paidList() {
   });
   return out.sort(function (a, b) { return (a.paidOn || a.sent) < (b.paidOn || b.sent) ? -1 : 1; });
 }
-function taxDoc() { var t = M.tax || {}; return { received: t.received == null || t.received === "" ? null : +t.received, expenses: Array.isArray(t.expenses) ? t.expenses : [], rate: t.rate == null ? 25 : +t.rate, ssc: +t.ssc || 0, flat: t.flat !== false }; }
+function taxDoc() { var t = M.tax || {}; return { extra: +t.extra || 0, expenses: Array.isArray(t.expenses) ? t.expenses : [], rate: t.rate == null ? 25 : +t.rate, ssc: +t.ssc || 0, flat: t.flat !== false }; }
 function saveTax(patch) {
   var next = Object.assign(taxDoc(), patch); M.tax = next; bump(); schedule();
   if (!S.db) { toast("The tax summary can't be saved in this view.", "err"); return Promise.resolve(); }
@@ -2334,7 +2367,7 @@ function saveTax(patch) {
 function taxCalc() {
   var t = taxDoc(), list = paidList(), inv = 0; list.forEach(function (x) { inv += x.amount; });
   var exp = 0; t.expenses.forEach(function (e) { exp += +e.amount || 0; });
-  var gross = t.received == null ? inv : t.received, net = Math.max(0, gross - exp);
+  var gross = inv + t.extra, net = Math.max(0, gross - exp);
   var inFlat = t.flat ? Math.min(net, TAX.cap) : 0, over = net - inFlat;
   var flatTax = inFlat * TAX.flat, overTax = over * (t.rate / 100), tax = flatTax + overTax;
   return { t: t, list: list, inv: r2(inv), exp: r2(exp), gross: r2(gross), net: r2(net), inFlat: r2(inFlat), over: r2(over), flatTax: r2(flatTax), overTax: r2(overTax), tax: r2(tax), total: r2(tax + t.ssc) };
@@ -2364,7 +2397,7 @@ function viewTax() {
   var h = '<div class="view"><div class="vhead"><h2>Tax summary ' + y + '</h2><div class="vtools"><label class="check">Year <select class="field" data-c="tax-year">' +
     Object.keys(years).sort().reverse().map(function (x) { return '<option value="' + x + '"' + (+x === y ? " selected" : "") + ">" + x + "</option>"; }).join("") + "</select></label></div></div>";
   h += '<div class="muted">All pages together. Paid invoices count in the year they were marked paid (or were sent, for invoices ticked paid before this page existed).</div>';
-  h += '<div class="tblock"><div><div class="l">Received</div><div class="n">' + money(c.gross) + '</div><div class="s">' + (t.received == null ? c.list.length + " paid invoices" : "entered by you") + '</div></div>' +
+  h += '<div class="tblock"><div><div class="l">Received</div><div class="n">' + money(c.gross) + '</div><div class="s">' + c.list.length + " paid invoice" + (c.list.length === 1 ? "" : "s") + (t.extra ? " + other payments" : "") + '</div></div>' +
     '<div><div class="l">Expenses</div><div class="n">' + money(c.exp) + '</div><div class="s">' + t.expenses.length + (t.expenses.length === 1 ? " item" : " items") + "</div></div>" +
     '<div><div class="l">Net profit</div><div class="n">' + money(c.net) + '</div><div class="s">received less expenses</div></div>' +
     '<div class="bad"><div class="l">Tax due</div><div class="n">' + money(c.tax) + '</div><div class="s">by 30 April ' + (y + 1) + "</div></div></div>";
@@ -2372,15 +2405,19 @@ function viewTax() {
   h += '<section class="panel"><div class="ph"><h3>Paid invoices</h3></div>';
   if (!M.ready && S.db) h += '<div class="muted">Loading invoices…</div>';
   else if (!c.list.length) h += '<div class="muted">No invoices marked paid in ' + y + ". Tick Paid on the Invoices tab of each page.</div>";
-  else { var pgs = {}; c.list.forEach(function (x) { pgs[x.page.id] = 1; }); var np = Object.keys(pgs).length;
-    h += '<div class="lines">' + '<div class="ln tot"><span>Total of all paid invoices</span><span></span><span></span><span>' + money(c.inv) + '</span></div></div>' +
-      '<div class="muted">' + c.list.length + " paid invoice" + (c.list.length === 1 ? "" : "s") + (np > 1 ? " across " + np + " pages" : "") + " in " + y + ".</div>"; }
+  else {
+    /* one line per page (every page, even with nothing paid yet), then the total of all of them */
+    var per = {}; c.list.forEach(function (x) { var o = per[x.page.id] = per[x.page.id] || { n: 0, amt: 0 }; o.n++; o.amt += x.amount; });
+    h += '<div class="lines ptot"><div class="ln hd"><span>Page</span><span>Invoices</span><span>Paid</span></div>' +
+      PAGES.map(function (p) { var o = per[p.id] || { n: 0, amt: 0 }; return '<div class="ln"><span>' + esc(p.name) + "</span><span>" + o.n + "</span><span>" + money(o.amt) + "</span></div>"; }).join("") +
+      '<div class="ln tot"><span>Total of all pages</span><span>' + c.list.length + "</span><span>" + money(c.inv) + "</span></div></div>"; }
   h += "</section>";
   /* amount received */
-  h += '<form class="panel grid-form" data-form="taxrec" data-submit="tax-received" autocomplete="off"><div class="ph w4"><h3>Total amount paid to you</h3></div>' +
-    '<div class="w4 muted">Starts from the paid invoices. Enter the actual total if it differs (for example, payments not invoiced here).</div>' +
-    inp("taxrec", "received", "Amount received (€)", "number", t.received == null ? c.inv.toFixed(2) : String(t.received), "w2", ' step="0.01" min="0" inputmode="decimal"') +
-    '<div class="row">' + (t.received != null ? '<button class="btn quiet" type="button" data-a="tax-rec-reset">Use the invoices total (' + money(c.inv) + ")</button>" : "") + '<button class="btn primary" type="submit">Save amount</button></div></form>';
+  h += '<form class="panel grid-form" data-form="taxrec" data-submit="tax-received" autocomplete="off"><div class="ph w4"><h3>Total amount paid to you</h3><span class="muted">' + money(c.gross) + "</span></div>" +
+    '<div class="w4 muted">Every invoice you tick as Paid is added here automatically. Use the box below only for payments that were not invoiced in My Jobs.</div>' +
+    '<div class="w4 lines"><div class="ln"><span>Paid invoices</span><span></span><span></span><span>' + money(c.inv) + '</span></div><div class="ln"><span>Other payments</span><span></span><span></span><span>' + money(t.extra) + '</span></div><div class="ln tot"><span>Total received</span><span></span><span></span><span>' + money(c.gross) + "</span></div></div>" +
+    inp("taxrec", "extra", "Other payments (€)", "number", t.extra ? String(t.extra) : "", "w2", ' step="0.01" min="0" inputmode="decimal" placeholder="0.00"') +
+    '<div class="row"><button class="btn primary" type="submit">Save</button></div></form>';
   /* expenses */
   h += '<section class="panel"><div class="ph"><h3>Expenses</h3><span class="muted">' + money(c.exp) + "</span></div>" +
     '<div class="muted">Only costs incurred wholly to earn this income count (for example software, printing, equipment, travel to site). Keep the receipts.</div>';
@@ -2425,7 +2462,16 @@ var A = {
   "page-menu": function () { S.pageMenu = !S.pageMenu; renderPages(); if (S.pageMenu) setTimeout(function () { var b = document.querySelector('#pagemenu [aria-checked="true"]'); if (b) b.focus(); }, 0); },
   "page-pick": function (t) { S.pageMenu = false; var was = M.on; if (was) leaveMaster(true); if (t.dataset.id !== PAGE.id) switchPage(t.dataset.id); else { bump(); renderAll(); } $("mark").focus(); },
   master: function () { S.pageMenu = false; enterMaster(); },
-  "tax-rec-reset": function () { clearDraft("taxrec"); saveTax({ received: null }); },
+  "inv-pdf": function (t) { invoicePdfAgain(t.dataset.k); },
+  "inv-del": function (t) {
+    var k = t.dataset.k; if (!arm("delinv-" + k)) return;
+    var list = (S.T0 && S.T0.invoices) || [], gone = list.filter(function (x) { return (x.sent + "|" + x.fromRef) === k; })[0]; if (!gone) return;
+    var last = !list.some(function (x) { return x !== gone && x.toRef > gone.toRef; });
+    delete S.invOpen[k];
+    saveMain(Object.assign({}, S.T0, { invoices: list.filter(function (x) { return x !== gone; }) })).then(function () {
+      toast("Invoice" + (gone.no ? " #" + gone.no : "") + " deleted." + (last ? " Its hours are back under Next invoice." : "") + " Its Dropbox folder, if any, was left as it is.", "ok", 9000);
+    });
+  },
   "tax-exp-del": function (t) { if (!arm("taxexp-" + t.dataset.id)) return; saveTax({ expenses: taxDoc().expenses.filter(function (e) { return e.id !== t.dataset.id; }) }); },
   "page-new": function () { S.pageMenu = false; renderPages(); if (S.local && !S.db) { toast("Pages can't be saved in this view.", "err"); return; } S.modal = "page-new"; S.openJob = null; schedule(); },
   "page-del": function () {
@@ -2524,7 +2570,7 @@ var A = {
   "mn-del": function (t) { var id = t.dataset.id; if (!arm("delmn-" + id)) return; S.minutes = S.minutes.filter(function (m) { return m.id !== id; }); bump(); schedule(); if (S.db) S.db.collection(PP("minutes")).doc(id).delete().catch(fail("The minutes could not be deleted.")); }
 };
 var SUBMIT = {
-  "tax-received": function (f) { var v = parseFloat(formVals(f).received); if (!(v >= 0)) { toast("Enter the amount received.", "err"); return; } clearDraft("taxrec"); saveTax({ received: r2(v) }).then(function () { toast("Amount saved.", "ok", 2500); }); },
+  "tax-received": function (f) { var raw = (formVals(f).extra || "").trim(), v = raw === "" ? 0 : parseFloat(raw); if (!(v >= 0)) { toast("Enter the other payments as an amount.", "err"); return; } clearDraft("taxrec"); saveTax({ extra: r2(v), received: null }).then(function () { toast("Saved.", "ok", 2500); }); },
   "tax-exp-add": function (f) {
     var v = formVals(f), amt = parseFloat(v.amount), desc = (v.desc || "").trim();
     if (!desc || !(amt > 0)) { toast("Give the expense a name and an amount.", "err"); return; }
